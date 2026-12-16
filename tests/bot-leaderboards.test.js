@@ -131,3 +131,13 @@ test("Chapter 2's events download gives each window its scoreLocations (12.41 re
       useIndividualScores: false }]);
   }
 });
+
+test("Chapter 2's scores carry teamId (the team's ids joined by \":\") and score; 10.40's don't", async () => {
+  const { eventsDownload } = await import("../src/tournaments/eventsservice.js");
+  const scored = (build) => eventsDownload("acc", build).scores;
+  for (const score of scored("9380822")) assert.equal(score.score, undefined);
+  for (const score of scored("12905909")) {
+    assert.equal(score.teamId, [...score.teamAccountIds].sort().join(":"));
+    assert.equal(score.score, score.pointsEarned);
+  }
+});

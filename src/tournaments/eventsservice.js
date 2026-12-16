@@ -184,6 +184,11 @@ function eventOf(event, gameId, { region, platform } = {}) {
 // reader skips the extra field.
 export const scoreLocationsBuild = 9562734;
 export const hasScoreLocations = (build) => Number(build) >= scoreLocationsBuild;
+// 🟡 12.41's exe also reads a score's teamId and score beside pointsEarned; Epic's later answers have the team's account
+// ids joined by ":" as its teamId and its points as its score. Served with scoreLocations; older readers match a team by
+// its teamAccountIds alone.
+const withScoreFields = (build) => (score) => hasScoreLocations(build)
+  ? { ...score, teamId: [...score.teamAccountIds].sort().join(":"), score: score.pointsEarned } : score;
 function withScoreLocations(event) {
   return { ...event, eventWindows: event.eventWindows.map((window) => window.scoreLocations ? window : { ...window,
     scoreLocations: [{ scoreMode: "window", scoreId: window.eventWindowId, leaderboardId: window.leaderboardId ?? window.eventWindowId,
@@ -289,7 +294,7 @@ export function eventsDownload(accountId, build, query = {}, now = new Date(), s
     player: eventsPlayerOf(accountId, gameId, build, arena),
     events: hasScoreLocations(build) ? served.map(withScoreLocations) : served,
     templates: [...events.map((event) => templateOf(event, gameId, build)), ...arenas.templates],
-    scores: events.flatMap((event) => scoresOf(event, accountId, gameId))
+    scores: events.flatMap((event) => scoresOf(event, accountId, gameId)).map(withScoreFields(build))
   };
 }
 
@@ -335,7 +340,7 @@ export function eventsLeaderboard(accountId, eventId, windowId, build, { page, r
     eventWindowId: windowId,
     page: index,
     totalPages,
-    entries: entries.slice(index * leaderboardPageSize, (index + 1) * leaderboardPageSize)
+    entries: entries.slice(index * leaderboardPageSize, (index + 1) * leaderboardPageSize).map(withScoreFields(build))
   };
 }
 
@@ -343,7 +348,7 @@ export function eventsLeaderboard(accountId, eventId, windowId, build, { page, r
 // null for a window their list doesn't have.
 export function eventsWindowHistory(accountId, eventId, windowId, build, now = new Date(), store = undefined, gameId = eventsGameId) {
   const event = listedEventOf(accountId, eventId, windowId, build, now, store);
-  return event ? windowLeaderboardOf(event, windowId, gameId).filter((score) => score.teamAccountIds.includes(accountId)) : null;
+  return event ? windowLeaderboardOf(event, windowId, gameId).filter((score) => score.teamAccountIds.includes(accountId)).map(withScoreFields(build)) : null;
 }
 
 // 8.20's (CL-5625478) and later account history routes (Core-Backend #427): GET /api/v1/events/<gameId>/<eventId>/history/
@@ -361,5 +366,5 @@ export function eventsAccountHistory(accountId, eventId, windowId, build, now = 
   const event = hasShowdown(build) ? showdownEvents(build, now, store, accountId).find((own) => tournamentIdOf(own) === eventId) : null;
   if (!event) return null;
   if (windowId && !eventWindowsOf(event).some(({ id }) => id === windowId)) return null;
-  return scoresOf(event, accountId, gameId).filter((score) => !windowId || score.eventWindowId === windowId);
+  return scoresOf(event, accountId, gameId).filter((score) => !windowId || score.eventWindowId === windowId).map(withScoreFields(build));
 }
