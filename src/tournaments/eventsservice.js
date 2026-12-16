@@ -175,6 +175,21 @@ function eventOf(event, gameId, { region, platform } = {}) {
   };
 }
 
+// A window's scoreLocations (FEventsServiceEventWindow): where its scores and leaderboard are kept. 12.41's exe
+// (CL-12905909) has the field ("scoreLocations", with scoreMode, scoreId, leaderboardId and useIndividualScores); 10.40's
+// (CL-9380822) has none of them. 12.41 downloads a tournament's scores without it but its Compete screen shows none of them
+// ("[FortShowdownDetailView.SetTournament] No TournamentId") and asks for no leaderboard. 🟡 The first build with it isn't
+// known: it is served from Chapter 2 (11.00, CL-9562734), as Epic's later answers have it, one location a window: scoreMode
+// "window", its scores and leaderboard the window's own id, as the history and leaderboard routes take them. An older
+// reader skips the extra field.
+export const scoreLocationsBuild = 9562734;
+export const hasScoreLocations = (build) => Number(build) >= scoreLocationsBuild;
+function withScoreLocations(event) {
+  return { ...event, eventWindows: event.eventWindows.map((window) => window.scoreLocations ? window : { ...window,
+    scoreLocations: [{ scoreMode: "window", scoreId: window.eventWindowId, leaderboardId: window.leaderboardId ?? window.eventWindowId,
+      useIndividualScores: false }] }) };
+}
+
 // The first build whose template has a payoutTable, which its tournament screen's Prizes tab lists (Core-Backend #454;
 // tournaments/payouts.js eventsServicePayoutTable): 9.40 (CL-7315705; its paks' UI/Events/TournamentPayoutModal, the
 // reader read in 9.41's exe). 8.30's exe has neither the field nor the modal; 9.00 to 9.30 aren't checked. 12.21's modal
@@ -269,9 +284,10 @@ export function eventsDownload(accountId, build, query = {}, now = new Date(), s
   const events = hasShowdown(build) ? showdownEvents(build, now, store, accountId) : [];
   const arenas = hasArena(build) ? arenaEvents(build, { gameId, regions: withAsked(regionNames, query.region), platforms: withAsked(platformNames, query.platform) })
     : { events: [], templates: [] };
+  const served = [...events.map((event) => eventOf(event, gameId, query)), ...arenas.events];
   return {
     player: eventsPlayerOf(accountId, gameId, build, arena),
-    events: [...events.map((event) => eventOf(event, gameId, query)), ...arenas.events],
+    events: hasScoreLocations(build) ? served.map(withScoreLocations) : served,
     templates: [...events.map((event) => templateOf(event, gameId, build)), ...arenas.templates],
     scores: events.flatMap((event) => scoresOf(event, accountId, gameId))
   };

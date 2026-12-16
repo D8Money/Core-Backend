@@ -119,3 +119,15 @@ test("with the switch off (the default), or from a player's token, bots' results
     on.close();
   }
 });
+
+test("Chapter 2's events download gives each window its scoreLocations (12.41 reads them; 10.40's download is unchanged)", async () => {
+  const { eventsDownload, hasScoreLocations } = await import("../src/tournaments/eventsservice.js");
+  assert.deepEqual(["9380822", "9562734", "12905909"].map(hasScoreLocations), [false, true, true]);
+  for (const window of eventsDownload("acc", "9380822").events.flatMap((event) => event.eventWindows)) assert.equal(window.scoreLocations, undefined);
+  const windows = eventsDownload("acc", "12905909").events.flatMap((event) => event.eventWindows);
+  assert.ok(windows.length > 0);
+  for (const window of windows) {
+    assert.deepEqual(window.scoreLocations, [{ scoreMode: "window", scoreId: window.eventWindowId, leaderboardId: window.leaderboardId,
+      useIndividualScores: false }]);
+  }
+});
