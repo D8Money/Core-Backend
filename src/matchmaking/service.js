@@ -800,7 +800,7 @@ const newId = () => crypto.randomUUID().replaceAll("-", "");
 export function createMatchmaker({ sessions, gatherMs = defaultGatherMs, lateJoin = () => false, regionFallback = () => true, serverRegions = () => [], serverLimits = () => ({}), matchmakingModes = () => ({}),
   matchStartCountdown = () => false, warmupSeconds = () => null, matchStartBuffer = () => defaultMatchStartBufferSec, playerBots = () => false,
   regionHostingIps = () => ({}), customServers = () => [], customFallback = () => false, tournamentServers = () => [], serverModes = () => [],
-  mmrOf = null, captainOf = () => null, quiet = false }) {
+  mmrOf = null, botSkillMmr = () => null, captainOf = () => null, quiet = false }) {
   const say = quiet ? () => {} : (text) => log("Matchmaking", text);
   const gatherOf = () => {
     const value = typeof gatherMs === "function" ? gatherMs() : gatherMs;
@@ -1364,10 +1364,16 @@ export function createMatchmaker({ sessions, gatherMs = defaultGatherMs, lateJoi
       for (const party of forming.parties) for (const accountId of party.ticket.partyPlayerIds) matchMmrs.set(accountId, { mmr: matchMmr, at: now });
       say(`Match ${forming.matchId} has MMR ${matchMmr}, its party leader ${leader}'s`);
     }
+    // 🟡 Core's own: the admin panel's bot skill floor (settings bots.minSkillMmr) raises the MMR the gameserver picks the
+    // bots' skill bracket with, never lowers it. The players' own ratings still move against the match's real MMR
+    // (matchMmrs above), so the floor changes only how the bots play.
+    const skillFloor = Number.isFinite(matchMmr) ? botSkillMmr() : null;
+    const botMmr = Number.isFinite(skillFloor) && skillFloor > matchMmr ? skillFloor : matchMmr;
+    if (botMmr !== matchMmr) say(`Match ${forming.matchId}'s bots play at MMR ${botMmr}, the bot skill floor (the match's MMR is ${matchMmr})`);
     const options = { ...matchOptions, ...(forming.customKey ? { "match.option.customKey": forming.customKey } : {}),
       ...(teams.squads ? { "match.option.squads": teams.squads } : {}),
       ...(custom ? { [customMatchOptionsKey]: customMatchOptionsText(custom) } : {}),
-      ...(Number.isFinite(matchMmr) ? { [averageMmrOption]: String(matchMmr) } : {}) };
+      ...(Number.isFinite(botMmr) ? { [averageMmrOption]: String(botMmr) } : {}) };
     const matchBucket = iceStormMatchBucket(forming.bucketId, build);
     if (matchBucket !== forming.bucketId) say(`Match ${forming.matchId} plays bucket ${matchBucket}, the Ice Storm's, for ${forming.bucketId}: the Ice Storm comes within the half hour`);
     // matchOptionsV2 (CoreV2 #674): the AssignMatch parser of 8.30 (CL-5793395, the field's name is in its exe) to 9.00

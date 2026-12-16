@@ -225,3 +225,37 @@ test("AssignMatch gives a Chapter 2 server its match's MMR, the party leader's; 
     backend.close();
   }
 });
+
+test("the bot skill floor (settings bots.minSkillMmr) raises the MMR AssignMatch gives the bots, never the players' ratings", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "core-mmr-floor-"));
+  fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ bots: { minSkillMmr: 1200 } }));
+  const backend = await startBackend({ matchmakingGatherMs: 300, dataDir });
+  try {
+    const leader = await userLogin(backend.port, "FloorLeader");
+    const member = await userLogin(backend.port, "FloorMember");
+    const assigned = await assignParty(backend, "12.00", v1200, { leader, member });
+    assert.equal(assigned.matchOptionsV2[averageMmrOption], "1200", "the floor, above the leader's starting rating");
+    // The member's rating moves against the match's own MMR (the leader's), not the floor.
+    const dedicated = await dedicatedServerToken(backend.port);
+    assert.equal((await post(backend.port, "/fortnite/api/game/v2/battleroyale/recordresults", dedicated, { playlistId: 10, matchId: "floorduo",
+      results: [{ accountId: member.accountId, place: 3, kills: 2, secondsAlive: 1100 }] })).status, 200);
+    const rating = JSON.parse(fs.readFileSync(path.join(dataDir, "accounts", member.accountId, "stats.json"), "utf8")).mmr.rating;
+    assert.equal(rating, startingMmr + mmrChange({ rating: startingMmr, matchMmr: startingMmr, place: 3, teams: 50, kills: 2 }));
+  } finally {
+    backend.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a bot skill floor below the match's MMR leaves it as it is", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "core-mmr-floor-"));
+  fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ bots: { minSkillMmr: 100 } }));
+  const backend = await startBackend({ matchmakingGatherMs: 300, dataDir });
+  try {
+    const assigned = await assignParty(backend, "12.00", v1200, { leader: await userLogin(backend.port, "LowLeader"), member: await userLogin(backend.port, "LowMember") });
+    assert.equal(assigned.matchOptionsV2[averageMmrOption], String(startingMmr));
+  } finally {
+    backend.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

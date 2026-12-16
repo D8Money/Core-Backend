@@ -228,6 +228,7 @@ export function createContext(config) {
       tournamentServers: () => tournaments.runningServers(), serverModes,
       // The match's MMR is its party leader's (stats/mmr.js): the party service's captain where the build has one.
       mmrOf: (accountId) => stats.mmr(accountId),
+      botSkillMmr: () => settings.get().bots?.minSkillMmr ?? null,
       captainOf: (accountId) => parties.of(accountId)?.members.find((member) => member.role === "CAPTAIN")?.account_id ?? null,
       quiet: config.requestLog === false }),
     network,

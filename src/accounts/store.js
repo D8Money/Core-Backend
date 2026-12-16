@@ -28,6 +28,8 @@ export function createAccountStore(dataDir) {
 
   function remember(account) {
     byId.set(account.id, account);
+    // A bot account (accounts/bots.js) has no name of its own here: nobody signs in to it, finds it or loses a name to it.
+    if (account.bot === true) return;
     byName.set(account.displayName.toLowerCase(), account);
     // A hand-edited file could repeat another account's address: the first account loaded keeps it.
     if (account.contactEmail && !byEmail.has(account.contactEmail)) byEmail.set(account.contactEmail, account);
@@ -65,8 +67,29 @@ export function createAccountStore(dataDir) {
       return byId.get(id);
     },
 
+    // The players' accounts (and the servers'), bot accounts left out: they are found only by id (bots()).
     list() {
-      return [...byId.values()];
+      return [...byId.values()].filter((account) => account.bot !== true);
+    },
+
+    bots() {
+      return [...byId.values()].filter((account) => account.bot === true);
+    },
+
+    // A player bot's account (accounts/bots.js), made the first time; its name follows the bot's latest. null when the id
+    // is a player's account.
+    getOrCreateBot(id, displayName) {
+      let account = byId.get(id);
+      if (account && account.bot !== true) return null;
+      if (!account) {
+        account = { id, displayName, email: `${id}@bot.core.com`, created: new Date().toISOString(), bot: true };
+        save(account);
+        remember(account);
+      } else if (account.displayName !== displayName) {
+        account.displayName = displayName;
+        save(account);
+      }
+      return account;
     },
 
     findByName(displayName) {

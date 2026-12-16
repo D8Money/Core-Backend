@@ -294,8 +294,10 @@ test("the player bots settings: defaults, sanitizing, the config round-trip and 
   try {
     const defaults = { forcePlayerAIs: false, count: 0, level: 5, startingHealth: 100, startingShield: 0, eliminationsCountForQuests: true, botFightChance: 30, fillPlayerTeams: false };
     // The game modes they play in (#352) are their own test (bot-modes.test.js): every one on here.
-    const plain = ({ modes, modeCounts, fillLobby, noCustomMatchBots, ...rest }) => {
+    const plain = ({ modes, modeCounts, fillLobby, noCustomMatchBots, minSkillMmr, onLeaderboards, ...rest }) => {
       assert.equal(noCustomMatchBots, true, "no bots in custom matches by default (#352)");
+      assert.equal(minSkillMmr, null, "no bot skill floor by default");
+      assert.equal(onLeaderboards, false, "bots aren't on leaderboards by default");
       assert.deepEqual(modeCounts, {}, "no mode has a count of its own");
       assert.deepEqual(fillLobby, {}, "no mode fills its lobby");
       assert.ok(modes && Object.values(modes).every((on) => on === true), "every mode keeps its bots");
@@ -321,6 +323,14 @@ test("the player bots settings: defaults, sanitizing, the config round-trip and 
     // Fill players' teams is its own switch: off, Force player AIs stays on.
     res = await admin(backend, "/matchmaking/config", { bots: { fillPlayerTeams: false } });
     assert.deepEqual([res.body.bots.fillPlayerTeams, res.body.bots.forcePlayerAIs], [false, true]);
+
+    // The bot skill floor (blank: none) and the leaderboards switch.
+    res = await admin(backend, "/matchmaking/config", { bots: { minSkillMmr: "1200", onLeaderboards: true } });
+    assert.deepEqual([res.body.bots.minSkillMmr, res.body.bots.onLeaderboards], [1200, true]);
+    res = await admin(backend, "/matchmaking/config", { bots: { minSkillMmr: -5, onLeaderboards: "yes" } });
+    assert.deepEqual([res.body.bots.minSkillMmr, res.body.bots.onLeaderboards], [1200, true], "invalid values keep theirs");
+    res = await admin(backend, "/matchmaking/config", { bots: { minSkillMmr: "", onLeaderboards: false } });
+    assert.deepEqual([res.body.bots.minSkillMmr, res.body.bots.onLeaderboards], [null, false]);
 
     res = await admin(backend, "/matchmaking/actions/reset-defaults", {});
     assert.deepEqual(plain(res.body.bots), defaults);

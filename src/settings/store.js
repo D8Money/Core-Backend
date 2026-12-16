@@ -27,6 +27,7 @@ import { serverModeRules } from "../matchmaking/server-modes.js";
 import { allowedBuildList } from "../builds/allowed.js";
 import { defaultBotModes, sanitizeBotFillLobby, sanitizeBotModeCounts, sanitizeBotModes } from "../matchmaking/botmodes.js";
 import { battleRoyaleSeasons } from "../builds/detect.js";
+import { maxMmr, minMmr } from "../stats/mmr.js";
 import { creativeIslandLtms } from "../events/ltms.js";
 
 // The Battle Royale modes a region's server limits (serverLimits) count, each 0 (no limit) by default.
@@ -342,8 +343,11 @@ const defaults = {
   // modes: the game modes they play in (Core-Backend #352, matchmaking/botmodes.js), every one by default; fillLobby: the
   // modes whose lobbies bots fill to the match's size, none by default. noCustomMatchBots ("No bots in custom matchmaking
   // matches", #352): a match with a custom matchmaking key plays without the panel's bots; on by default.
+  // minSkillMmr (Chapter 2's Phoebe bots): the lowest MMR their skill bracket is picked with (matchmaking/service.js), null
+  // for the match's own. onLeaderboards: the bots' results count on tournament and Arena leaderboards as bot accounts
+  // (accounts/bots.js); off by default.
   bots: { forcePlayerAIs: false, count: 0, level: 5, startingHealth: 100, startingShield: 0, eliminationsCountForQuests: true, botFightChance: 30, fillPlayerTeams: false,
-    modes: defaultBotModes(), modeCounts: {}, fillLobby: {}, noCustomMatchBots: true },
+    modes: defaultBotModes(), modeCounts: {}, fillLobby: {}, noCustomMatchBots: true, minSkillMmr: null, onLeaderboards: false },
   // 1.7.2 to 2.4.2's match start countdown (Core-Backend #160, matchmaking/service.js showsMatchStart): while a match
   // forms, the matchmaking panel shows "Match starting in 0:25... / Players Connected: 4", as Epic's service had it.
   matchStartCountdown: true,
@@ -919,7 +923,12 @@ function botsValue(value, base) {
     // The modes whose lobbies bots fill (#352), none by default.
     fillLobby: sanitizeBotFillLobby(given.fillLobby, base.fillLobby),
     // No bots in custom matchmaking matches (#352), on unless turned off.
-    noCustomMatchBots: typeof given.noCustomMatchBots === "boolean" ? given.noCustomMatchBots : base.noCustomMatchBots !== false
+    noCustomMatchBots: typeof given.noCustomMatchBots === "boolean" ? given.noCustomMatchBots : base.noCustomMatchBots !== false,
+    // The bots' skill floor: a whole MMR from minMmr to maxMmr (stats/mmr.js), null or "" for none.
+    minSkillMmr: given.minSkillMmr === null || given.minSkillMmr === "" ? null
+      : botInteger(given.minSkillMmr, minMmr, maxMmr, base.minSkillMmr ?? null),
+    // The bots' results on tournament and Arena leaderboards, off unless turned on.
+    onLeaderboards: typeof given.onLeaderboards === "boolean" ? given.onLeaderboards : base.onLeaderboards === true
   };
 }
 function warmupSecondsValue(value) {

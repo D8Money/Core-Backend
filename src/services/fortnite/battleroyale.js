@@ -6,6 +6,7 @@ import { epicSeasonEligible, epicSeasonEvents } from "../../tournaments/epicseas
 import express from "express";
 import { requireAuth } from "../../accounts/auth.js";
 import { isDedicatedServerToken } from "../../accounts/clients.js";
+import { botAccountOf, isBotResult } from "../../accounts/bots.js";
 import { currentBuild, inBuild } from "../../builds/context.js";
 import { buildVersions } from "../../builds/detect.js";
 import { sendError } from "../../errors.js";
@@ -276,12 +277,63 @@ export function battleRoyaleRoutes(context) {
   };
   router.post("/fortnite/api/game/v2/battleroyale/recordresults", auth, (req, res) => {
     const playlistId = playlistOf(req.body);
-    const results = Array.isArray(req.body?.results) && Number.isInteger(playlistId) && playlistId > 0 ? req.body.results : [];
+    const reported = Array.isArray(req.body?.results) && Number.isInteger(playlistId) && playlistId > 0 ? req.body.results : [];
     const countWins = req.body?.countWins === true;
     const matchId = typeof req.body?.matchId === "string" && matchIdPattern.test(req.body.matchId) ? req.body.matchId : null;
     const rewards = context.settings?.get?.() ?? {};
     const answered = [];
-    for (const result of results) {
+    // 🟡 Core's own: the player bots' results (isBot, from a Core V2 gameserver), scored on tournament and Arena
+    // leaderboards as bot accounts (accounts/bots.js) while the admin panel's "Bots count on leaderboards" is on, and only
+    // from a dedicated server. Otherwise they are left out entirely, so they count for no player's team either.
+    const playerResults = reported.filter((result) => !isBotResult(result));
+    const botsOnLeaderboards = rewards.bots?.onLeaderboards === true && isDedicatedServerToken(req.session);
+    const botResults = botsOnLeaderboards ? reported.filter(isBotResult).map((result) => {
+      const account = botAccountOf(accounts, result);
+      return account ? { ...result, accountId: account.id } : null;
+    }).filter(Boolean) : [];
+    // Every result that counts: the players', then the bots' (a team's players are the results that share its place).
+    const results = [...playerResults, ...botResults];
+    // A result's tournament points and Arena Hype. onScored: the event each scoring is for, a player's to be told and paid.
+    const scoreCompetition = (result, { place, kills, secondsAlive, build, onScored = () => {} }) => {
+      // A tournament event's points (Core-Backend #263, tournaments/store.js): Solo Showdown's placement (and, by the
+      // event's rules, elimination) points. 6.10's in-game tournaments (tournaments/showdown.js) score a team: the report
+      // names no teams, but a team's players share its place (as squadFriendsOf above reads it), so on a Showdown playlist
+      // the players of the report with this place are the team, its eliminations theirs together, and each is told with
+      // the XMPP message their client asks its window's history on (com.epicgames.tournaments.complete; 🟡 Epic's came
+      // from the player's own client after the server's ClientNotifyTournamentStatsFinal: that a service message is
+      // taken the same way isn't seen in a running client).
+      const showdown = isShowdownPlaylist(playlistId);
+      const team = showdown ? results.filter((other) => other?.place === result.place && typeof other?.accountId === "string" && accounts.get(other.accountId)) : [];
+      const teamKills = showdown ? team.reduce((total, other) => total + (count(other.kills, 1000) ?? 0), 0) : kills;
+      // A team lasted until its last player was out.
+      const teamSeconds = showdown ? Math.max(secondsAlive, ...team.map((other) => count(other.secondsAlive, 24 * 60 * 60) ?? 0)) : secondsAlive;
+      // Epic's events of the build's season (Core-Backend #517, tournaments/epicseason.js) score the same way, those the
+      // player's Arena league lets them play.
+      const scoredBuild = build ?? (Object.hasOwn(buildVersions, currentBuild()) ? currentBuild() : null);
+      const tokens = showdown && scoredBuild ? eventsPlayerOf(result.accountId, undefined, scoredBuild).tokens : [];
+      const builtIn = showdown && scoredBuild ? epicSeasonEvents(scoredBuild, new Date(), context.tournaments).filter((event) => epicSeasonEligible(event, tokens)) : [];
+      for (const { eventId, points } of context.tournaments?.recordResult(result.accountId, playlistId,
+        { place, kills: teamKills, secondsAlive: teamSeconds, matchId, team: team.map((other) => other.accountId),
+          build: scoredBuild, builtIn }) ?? []) {
+        log("Battle Royale", `${result.accountId} scored ${points} points in tournament event ${eventId}`);
+        onScored(eventId, showdown);
+      }
+      // Seasons 8's, 9's and X's Arena (Core-Backend #420, #442, #462, tournaments/arena.js): the match's Hype, by the division the
+      // player held in the build's season, for the team's place and eliminations together (the team as above: the report's
+      // players of this place).
+      const arenaBuild = build ?? (Object.hasOwn(buildVersions, currentBuild()) ? currentBuild() : null);
+      const arenaMode = context.arena ? arenaModeOf(playlistId, arenaBuild) : null;
+      if (arenaMode) {
+        const mates = results.filter((other) => other?.place === result.place && typeof other?.accountId === "string");
+        const arenaTeamKills = mates.reduce((total, other) => total + (count(other.kills, 1000) ?? 0), 0);
+        const arenaSeason = arenaSeasonOf(arenaBuild);
+        const { division } = context.arena.get(result.accountId, arenaSeason);
+        const hype = arenaMatchPoints(arenaMode, division, { place, teamKills: arenaTeamKills }, undefined, arenaSeason);
+        const record = context.arena.record(result.accountId, { matchId, points: hype }, arenaSeason);
+        if (record) log("Battle Royale", `${result.accountId} earned ${hype} Hype in Season ${arenaSeason}'s Arena ${arenaMode} (division ${division + 1}): ${record.hype} Hype, division ${record.division + 1}`);
+      }
+    };
+    for (const result of playerResults) {
       const place = count(result?.place, 1000);
       const kills = count(result?.kills, 1000);
       const secondsAlive = count(result?.secondsAlive, 24 * 60 * 60);
@@ -322,49 +374,15 @@ export function battleRoyaleRoutes(context) {
       // its place as squadFriendsOf reads it. 🟡 Epic's list was the players of your matches it heard of; a report names
       // only the team that is out, so its other teams aren't known here.
       if (playlistId !== soloPlaylist) {
-        context.friends?.recordRecentPlayers(result.accountId, results.filter((other) => other?.place === result.place
+        context.friends?.recordRecentPlayers(result.accountId, playerResults.filter((other) => other?.place === result.place
           && typeof other?.accountId === "string" && other.accountId !== result.accountId && accounts.get(other.accountId)).map((other) => other.accountId));
       }
-      // A tournament event's points (Core-Backend #263, tournaments/store.js): Solo Showdown's placement (and, by the
-      // event's rules, elimination) points. 6.10's in-game tournaments (tournaments/showdown.js) score a team: the report
-      // names no teams, but a team's players share its place (as squadFriendsOf above reads it), so on a Showdown playlist
-      // the players of the report with this place are the team, its eliminations theirs together, and each is told with
-      // the XMPP message their client asks its window's history on (com.epicgames.tournaments.complete; 🟡 Epic's came
-      // from the player's own client after the server's ClientNotifyTournamentStatsFinal: that a service message is
-      // taken the same way isn't seen in a running client).
-      const showdown = isShowdownPlaylist(playlistId);
-      const team = showdown ? results.filter((other) => other?.place === result.place && typeof other?.accountId === "string" && accounts.get(other.accountId)) : [];
-      const teamKills = showdown ? team.reduce((total, other) => total + (count(other.kills, 1000) ?? 0), 0) : kills;
-      // A team lasted until its last player was out.
-      const teamSeconds = showdown ? Math.max(secondsAlive, ...team.map((other) => count(other.secondsAlive, 24 * 60 * 60) ?? 0)) : secondsAlive;
-      // Epic's events of the build's season (Core-Backend #517, tournaments/epicseason.js) score the same way, those the
-      // player's Arena league lets them play.
-      const scoredBuild = build ?? (Object.hasOwn(buildVersions, currentBuild()) ? currentBuild() : null);
-      const tokens = showdown && scoredBuild ? eventsPlayerOf(result.accountId, undefined, scoredBuild).tokens : [];
-      const builtIn = showdown && scoredBuild ? epicSeasonEvents(scoredBuild, new Date(), context.tournaments).filter((event) => epicSeasonEligible(event, tokens)) : [];
-      for (const { eventId, points } of context.tournaments?.recordResult(result.accountId, playlistId,
-        { place, kills: teamKills, secondsAlive: teamSeconds, matchId, team: team.map((other) => other.accountId),
-          build: scoredBuild, builtIn }) ?? []) {
-        log("Battle Royale", `${result.accountId} scored ${points} points in tournament event ${eventId}`);
+      scoreCompetition(result, { place, kills, secondsAlive, build, onScored: (eventId, showdown) => {
         if (showdown) context.xmpp?.notify(result.accountId, tournamentsCompleteMessage, {});
         // The event's points prizes the player now reaches (#361, tournaments/payouts.js), once each, saved with the match.
         const event = context.tournaments.get(eventId);
         if (event) payPlayerOnSession(context.tournaments, event, session);
-      }
-      // Seasons 8's, 9's and X's Arena (Core-Backend #420, #442, #462, tournaments/arena.js): the match's Hype, by the division the
-      // player held in the build's season, for the team's place and eliminations together (the team as above: the report's
-      // players of this place).
-      const arenaBuild = build ?? (Object.hasOwn(buildVersions, currentBuild()) ? currentBuild() : null);
-      const arenaMode = context.arena ? arenaModeOf(playlistId, arenaBuild) : null;
-      if (arenaMode) {
-        const mates = results.filter((other) => other?.place === result.place && typeof other?.accountId === "string");
-        const teamKills = mates.reduce((total, other) => total + (count(other.kills, 1000) ?? 0), 0);
-        const arenaSeason = arenaSeasonOf(arenaBuild);
-        const { division } = context.arena.get(result.accountId, arenaSeason);
-        const hype = arenaMatchPoints(arenaMode, division, { place, teamKills }, undefined, arenaSeason);
-        const record = context.arena.record(result.accountId, { matchId, points: hype }, arenaSeason);
-        if (record) log("Battle Royale", `${result.accountId} earned ${hype} Hype in Season ${arenaSeason}'s Arena ${arenaMode} (division ${division + 1}): ${record.hype} Hype, division ${record.division + 1}`);
-      }
+      } });
       // A custom matchmaking key's match (Core-Backend #186) gives no V-Bucks, season XP or challenge progress while the
       // admin panel's "Custom matches give no challenge progress or rewards" is on (its default), as Epic's custom matches
       // gave none; its stats above still count. The player's end-of-match screen is answered with nothing gained.
@@ -427,6 +445,19 @@ export function battleRoyaleRoutes(context) {
       session.commit();
       if (answer) answered.push({ ...answer, profileRevision: session.revision("athena") });
       notifyProfiles(context, session);
+    }
+    // The bots' tournament points and Arena Hype, read in the build of the match's players (bots are on no session).
+    const botBuild = botResults.length ? playerResults.map((result) => typeof result?.accountId === "string" ? matchBuild(result.accountId) : undefined).find(Boolean) : undefined;
+    for (const result of botResults) {
+      const place = count(result?.place, 1000);
+      const kills = count(result?.kills, 1000);
+      const secondsAlive = count(result?.secondsAlive, 24 * 60 * 60);
+      if (!place || kills === null || secondsAlive === null) {
+        log("Battle Royale", `Bot result skipped: ${JSON.stringify(result)}`);
+        continue;
+      }
+      log("Battle Royale", `Bot ${accounts.get(result.accountId)?.displayName} (${result.accountId}) placed ${place} in playlist ${playlistId} with ${kills} kills`);
+      scoreCompetition(result, { place, kills, secondsAlive, build: botBuild });
     }
     res.json({ results: answered });
   });
